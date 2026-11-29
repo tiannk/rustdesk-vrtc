@@ -1,54 +1,396 @@
-//! Volcengine RTC video-transport bridge.
+﻿//! Volcengine RTC transport for RustDesk encoded video frames.
 //!
-//! This module is intentionally small. It does not participate in RustDesk
-//! pairing/authentication/control. Its only responsibility is to exchange
-//! already-encoded video frames with a Volcengine RTC room so that the
-//! existing RustDesk VideoFrame decoder/renderer and UI remain unchanged.
-#![cfg(not(target_os = "android"))]
+//! The transport is opt-in via `RUSTDESK_VRTC=1`. With the flag off, RustDesk's
+//! existing TCP video path is used unchanged.
+//!
+//! Design notes:
+//! - Only the *video transport* is replaced. Pairing, the ID server, NAT
+//!   traversal, input control and UI stay untouched.
+//! - The host keeps encoding frames with RustDesk's own encoder, then pushes the
+//!   already-encoded H.264/H.265 access units into the RTC SDK instead of writing
+//!   them to the peer's TCP stream.
+//! - The client subscribes to the room, gets encoded frames back out of the RTC
+//!   SDK and re-injects them as a normal protobuf `VideoFrame` message, so the
+//!   existing receive path (`handle_msg_from_peer`) runs exactly as before.
+//! - Room name is derived from the remote device ID only: `rd-<id>`. The host
+//!   publishes to `rd-<own id>`, the viewer subscribes to `rd-<peer id>`.
+//! - No AppKey/secret lives in the client: both roles fetch a short-lived,
+//!   video-only token from a local/remote token issuer over HTTP.
 
-use std::sync::{Arc, OnceLock, RwLock};
-use std::collections::HashMap;
+use hbb_common::{
+    config::{self, Config},
+    log,
+    protobuf::Message as _,
+    tokio::sync::mpsc::UnboundedSender,
+    ResultType,
+};
+use serde::Deserialize;
+use std::{
+    ffi::{c_char, c_int, CString},
+    sync::{Mutex, OnceLock},
+    time::Duration,
+};
 
-#[derive(Clone, Debug)]
-pub struct RtcSession {
-    pub app_id: String,
-    pub room_id: String,
-    pub uid: String,
-    pub token: String,
+#[cfg(target_os = "linux")]
+unsafe extern "C" {
+    fn vrtc_init(
+        app_id: *const c_char,
+        token: *const c_char,
+        room_id: *const c_char,
+        uid: *const c_char,
+        remote_uid: *const c_char,
+        publisher: c_int,
+        width: c_int,
+        height: c_int,
+        fps: c_int,
+        bitrate_kbps: c_int,
+        frame_cb: Option<unsafe extern "C" fn(c_int, *const u8, c_int, c_int, c_int, c_int, c_int)>,
+        display: c_int,
+    ) -> c_int;
+    fn vrtc_push(
+        codec: c_int,
+        key: c_int,
+        pts_us: i64,
+        data: *const u8,
+        size: c_int,
+        width: c_int,
+        height: c_int,
+    ) -> c_int;
+    fn vrtc_fini();
 }
 
-#[derive(Default)]
-struct Registry {
-    sessions: RwLock<HashMap<String, RtcSession>>,
+#[derive(Deserialize)]
+struct TokenResponse {
+    app_id: String,
+    room_id: String,
+    uid: String,
+    #[serde(default)]
+    token: String,
 }
 
-static REGISTRY: OnceLock<Registry> = OnceLock::new();
-
-fn registry() -> &'static Registry {
-    REGISTRY.get_or_init(Default::default)
+struct Session {
+    #[cfg(target_os = "linux")]
+    _app_id: CString,
+    #[cfg(target_os = "linux")]
+    _token: CString,
+    #[cfg(target_os = "linux")]
+    _room_id: CString,
+    #[cfg(target_os = "linux")]
+    _uid: CString,
+    #[cfg(target_os = "linux")]
+    _remote_uid: CString,
+    publisher: bool,
 }
 
-pub fn put_session(key: String, session: RtcSession) {
-    registry().sessions.write().unwrap().insert(key, session);
+struct State {
+    session: Option<Session>,
+    frames: Option<UnboundedSender<RtcFrame>>,
+    /// Capture size reported by the host's screen capturer.
+    size: (i32, i32),
 }
 
-pub fn take_session(key: &str) -> Option<RtcSession> {
-    registry().sessions.write().unwrap().remove(key)
+/// One encoded frame coming back from the RTC subscription.
+#[derive(Clone)]
+pub struct RtcFrame {
+    pub display: i32,
+    pub data: Vec<u8>,
+    pub width: i32,
+    pub height: i32,
+    pub key: bool,
+    /// 1 = H.264, 2 = H.265/HEVC.
+    pub codec: i32,
 }
 
-/// Returns true only when the RTC bridge is configured for this runtime.
+static STATE: OnceLock<Mutex<State>> = OnceLock::new();
+
+fn state() -> &'static Mutex<State> {
+    STATE.get_or_init(|| {
+        Mutex::new(State {
+            session: None,
+            frames: None,
+            size: (0, 0),
+        })
+    })
+}
+
+/// Video transport replacement is enabled only when explicitly requested.
 pub fn enabled() -> bool {
-    std::env::var_os("VRC_RTC_TOKEN_URL").is_some()
-        || !registry().sessions.read().unwrap().is_empty()
+    std::env::var("RUSTDESK_VRTC").as_deref() == Ok("1")
 }
 
-/// Stub for the platform-specific encoded-frame publisher.
-/// Control/pairing code never calls into this path.
-pub fn publish_encoded(_key: &str, _frame: &[u8], _key_frame: bool, _w: u32, _h: u32) -> bool {
-    false
+fn issuer_url() -> String {
+    std::env::var("RUSTDESK_VRTC_TOKEN_URL")
+        .unwrap_or_else(|_| "http://127.0.0.1:8710/rtc-token".to_owned())
 }
 
-/// Stub for the platform-specific encoded-frame sink.
-pub fn drain_encoded(_key: &str) -> Vec<Vec<u8>> {
-    Vec::new()
+/// Room/UID strings must stay within the RTC SDK's character set
+/// (`[A-Za-z0-9_-]`, at most 64 bytes) and are validated server side by the
+/// token issuer, so anything else is dropped instead of escaped.
+pub fn sanitize_id(value: &str) -> String {
+    let filtered: String = value
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(64)
+        .collect();
+    if filtered.is_empty() {
+        "unknown".to_owned()
+    } else {
+        filtered
+    }
 }
+
+fn room_for(peer_id: &str) -> String {
+    format!("rd-{}", sanitize_id(peer_id))
+}
+
+fn urlencode(value: &str) -> String {
+    let mut out = String::new();
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' => out.push(byte as char),
+            _ => out.push_str(&format!("%{:02X}", byte)),
+        }
+    }
+    out
+}
+
+fn token_url(role: &str, room: &str, uid: &str) -> String {
+    format!(
+        "{}?room={}&role={}&uid={}",
+        issuer_url(),
+        urlencode(room),
+        urlencode(role),
+        urlencode(uid)
+    )
+}
+
+fn parse_token(body: &str) -> ResultType<TokenResponse> {
+    let parsed: TokenResponse = serde_json::from_str(body)?;
+    if parsed.token.is_empty() || parsed.app_id.is_empty() || parsed.room_id.is_empty() {
+        anyhow::bail!("RTC token issuer returned an incomplete response");
+    }
+    Ok(parsed)
+}
+
+fn fetch_token_blocking(role: &str, room: &str, uid: &str) -> ResultType<TokenResponse> {
+    let client = crate::hbbs_http::create_http_client(config::get_tls_type(), false);
+    let body = client
+        .get(&token_url(role, room, uid))
+        .timeout(Duration::from_secs(5))
+        .send()?
+        .error_for_status()?
+        .text()?;
+    parse_token(&body)
+}
+
+fn store_session(
+    token: TokenResponse,
+    publisher: bool,
+    remote_uid: &str,
+    size: (i32, i32),
+    frames: Option<UnboundedSender<RtcFrame>>,
+) -> ResultType<()> {
+    let session = Session {
+        #[cfg(target_os = "linux")]
+        _app_id: CString::new(token.app_id)?,
+        #[cfg(target_os = "linux")]
+        _token: CString::new(token.token)?,
+        #[cfg(target_os = "linux")]
+        _room_id: CString::new(token.room_id)?,
+        #[cfg(target_os = "linux")]
+        _uid: CString::new(token.uid)?,
+        #[cfg(target_os = "linux")]
+        _remote_uid: CString::new(remote_uid)?,
+        publisher,
+    };
+    let mut lock = state().lock().unwrap();
+    lock.session = Some(session);
+    lock.frames = frames;
+    lock.size = size;
+    Ok(())
+}
+
+/// Host side: publish the already encoded screen stream for `Config::get_id()`.
+pub fn init_publisher(width: i32, height: i32) -> ResultType<()> {
+    let id = Config::get_id();
+    let room = room_for(&id);
+    let uid = format!("host-{}", sanitize_id(&id));
+    let width = width.min(3840).max(1);
+    let height = height.min(2160).max(1);
+    {
+        let lock = state().lock().unwrap();
+        if lock.session.as_ref().map(|s| s.publisher).unwrap_or(false) && lock.size == (width, height) {
+            // Already publishing at this resolution.
+            return Ok(());
+        }
+    }
+    if is_publisher() {
+        stop();
+    }
+    let token = fetch_token_blocking("publisher", &room, &uid)?;
+    store_session(token, true, "", (width, height), None)?;
+    start_engine(true, width, height)
+}
+
+/// Viewer side: subscribe to the room of the remote device and hand frames back.
+pub fn init_subscriber(peer_id: &str, sink: UnboundedSender<RtcFrame>) -> ResultType<()> {
+    let room = room_for(peer_id);
+    let uid = format!("client-{}", sanitize_id(peer_id));
+    stop();
+    let token = fetch_token_blocking("subscriber", &room, &uid)?;
+    store_session(token, false, &format!("host-{}", sanitize_id(peer_id)), (0, 0), Some(sink))?;
+    start_engine(false, 0, 0)
+}
+
+#[cfg(target_os = "linux")]
+fn start_engine(publisher: bool, width: i32, height: i32) -> ResultType<()> {
+    let lock = state().lock().unwrap();
+    let session = lock
+        .session
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("RTC session not initialized"))?;
+    let rc = unsafe {
+        vrtc_init(
+            session._app_id.as_ptr(),
+            session._token.as_ptr(),
+            session._room_id.as_ptr(),
+            session._uid.as_ptr(),
+            session._remote_uid.as_ptr(),
+            if publisher { 1 } else { 0 },
+            width,
+            height,
+            60,
+            30_000,
+            Some(on_encoded_frame),
+            0,
+        )
+    };
+    if rc != 0 {
+        anyhow::bail!("Volcengine RTC engine init failed: {rc}");
+    }
+    log::info!("Volcengine RTC engine joined room (publisher={publisher}, {width}x{height})");
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn start_engine(_publisher: bool, _width: i32, _height: i32) -> ResultType<()> {
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+unsafe extern "C" fn on_encoded_frame(
+    display: c_int,
+    data: *const u8,
+    size: c_int,
+    width: c_int,
+    height: c_int,
+    key: c_int,
+    codec: c_int,
+) {
+    if data.is_null() || size <= 0 {
+        return;
+    }
+    let frame = RtcFrame {
+        display,
+        data: std::slice::from_raw_parts(data, size as usize).to_vec(),
+        width,
+        height,
+        key: key != 0,
+        codec: if codec == 2 { 2 } else { 1 },
+    };
+    let sink = state().lock().unwrap().frames.clone();
+    if let Some(sink) = sink {
+        if sink.send(frame).is_err() {
+            log::trace!("RTC frame receiver closed");
+        }
+    }
+}
+
+pub fn stop() {
+    #[cfg(target_os = "linux")]
+    unsafe {
+        vrtc_fini()
+    };
+    let mut lock = state().lock().unwrap();
+    lock.session = None;
+    lock.frames = None;
+    lock.size = (0, 0);
+}
+
+pub fn is_publisher() -> bool {
+    state()
+        .lock()
+        .unwrap()
+        .session
+        .as_ref()
+        .map(|s| s.publisher)
+        .unwrap_or(false)
+}
+
+fn publish_encoded(codec: i32, key: bool, pts_us: i64, data: &[u8], width: i32, height: i32) -> ResultType<()> {
+    #[cfg(target_os = "linux")]
+    {
+        let rc = unsafe {
+            vrtc_push(
+                codec,
+                if key { 1 } else { 0 },
+                pts_us,
+                data.as_ptr(),
+                data.len() as c_int,
+                width,
+                height,
+            )
+        };
+        if rc != 0 {
+            anyhow::bail!("Volcengine RTC push failed: {rc}");
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (codec, key, pts_us, data, width, height);
+    Ok(())
+}
+
+/// Host side: take one encoded `VideoFrame` produced by RustDesk's encoder and
+/// push every access unit in it into the RTC SDK.
+pub fn publish_video_frame(vf: &base::message_proto::VideoFrame) -> ResultType<()> {
+    use base::message_proto::video_frame::Union;
+
+    let (frames, codec) = match &vf.union {
+        Some(Union::H264s(frames)) => (&frames.frames, 1),
+        Some(Union::H265s(frames)) => (&frames.frames, 2),
+        // VP8/VP9/AV1/RGB are not used by the external encoded RTC source.
+        _ => return Ok(()),
+    };
+    let (width, height) = state().lock().unwrap().size;
+    for frame in frames {
+        publish_encoded(codec, frame.key, frame.pts, &frame.data, width, height)?;
+    }
+    Ok(())
+}
+
+/// Viewer side: wrap an encoded RTC frame back into the protobuf message the
+/// normal receive path already understands.
+pub fn frame_to_message(frame: &RtcFrame) -> Option<Vec<u8>> {
+    use base::message_proto::{EncodedVideoFrame, EncodedVideoFrames, Message, VideoFrame};
+
+    let mut vf = VideoFrame::new();
+    vf.display = frame.display;
+    let frames = EncodedVideoFrames {
+        frames: vec![EncodedVideoFrame {
+            data: frame.data.clone(),
+            key: frame.key,
+            pts: 0,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    if frame.codec == 2 {
+        vf.set_h265s(frames);
+    } else {
+        vf.set_h264s(frames);
+    }
+    let mut msg = Message::new();
+    msg.set_video_frame(vf);
+    msg.write_to_bytes().ok()
+}
+

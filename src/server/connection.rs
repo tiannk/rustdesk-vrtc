@@ -481,6 +481,12 @@ impl Subscriber for ConnInner {
 
     #[inline]
     fn send(&mut self, msg: Arc<Message>) {
+        if crate::vrtc::enabled() && crate::vrtc::is_publisher() {
+            if let Some(message::Union::VideoFrame(vf)) = &msg.union {
+                allow_err!(crate::vrtc::publish_video_frame(vf));
+                return;
+            }
+        }
         // Send SwitchDisplay on the same channel as VideoFrame to avoid send order problems.
         let tx_by_video = match &msg.union {
             Some(message::Union::VideoFrame(_)) => true,

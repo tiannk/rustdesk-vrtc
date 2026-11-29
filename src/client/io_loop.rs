@@ -162,6 +162,21 @@ impl<T: InvokeUiSession> Remote<T> {
     }
 
     pub async fn io_loop(&mut self, key: &str, token: &str, round: u32) {
+        // Volcengine RTC video transport (viewer side). With RUSTDESK_VRTC=1 the
+        // host stops sending video over this TCP stream and publishes the frames
+        // RustDesk already encoded to the RTC room instead. Here we subscribe and
+        // re-inject those frames as ordinary VideoFrame messages below, so the
+        // normal receive path (including the first-frame handling) runs unchanged.
+        // The keep-alive sender parks this branch when RTC is off.
+        let (vrtc_tx, mut rx_vrtc) = mpsc::unbounded_channel::<crate::vrtc::RtcFrame>();
+        #[cfg(target_os = "linux")]
+        if crate::vrtc::enabled() {
+            let peer_id = self.handler.get_id();
+            if let Err(err) = crate::vrtc::init_subscriber(&peer_id, vrtc_tx.clone()) {
+                log::error!("RTC video subscription failed, falling back to TCP video: {err}");
+            }
+        }
+        let _vrtc_tx_keep = vrtc_tx;
         #[cfg(target_os = "windows")]
         let _file_clip_context_holder = {
             // `is_port_forward()` will not reach here, but we still check it for clarity.
@@ -326,6 +341,15 @@ impl<T: InvokeUiSession> Remote<T> {
                             if let Some(d) = d {
                                 if !self.handle_msg_from_ui(d, &mut peer).await {
                                     break;
+                                }
+                            }
+                        }
+                        f = rx_vrtc.recv() => {
+                            if let Some(frame) = f {
+                                if let Some(bytes) = crate::vrtc::frame_to_message(&frame) {
+                                    if !self.handle_msg_from_peer(&bytes, &mut peer).await {
+                                        break;
+                                    }
                                 }
                             }
                         }

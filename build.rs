@@ -90,6 +90,36 @@ fn install_android_deps() {
     println!("cargo:rustc-link-lib=OpenSLES");
 }
 
+fn build_vrtc_bridge() {
+    println!("cargo:rerun-if-env-changed=VOLCENGINE_RTC_SDK");
+    let sdk_root = match std::env::var("VOLCENGINE_RTC_SDK") {
+        Ok(path) => path,
+        Err(_) => {
+            panic!(
+                "VOLCENGINE_RTC_SDK must point at the Volcengine RTC Linux SDK \
+                 (the directory that contains include/ and lib/); \
+                 see .github/workflows/vrtc-sdk.yml"
+            );
+        }
+    };
+    let include = std::path::Path::new(&sdk_root).join("include");
+    let lib = std::path::Path::new(&sdk_root).join("lib");
+    cc::Build::new()
+        .cpp(true)
+        .std("c++17")
+        .flag("-fPIC")
+        .include(&include)
+        .file("src/vrtc/bridge.cc")
+        .compile("vrtc_bridge");
+    println!("cargo:rustc-link-search=native={}", lib.display());
+    println!("cargo:rustc-link-lib=dylib=VolcEngineRTC");
+    // The SDK ships as shared objects next to the executable (and in
+    // /usr/lib/rustdesk after packaging), so widen the rpath accordingly.
+    println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN");
+    println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN/../lib/rustdesk");
+    println!("cargo:rerun-if-changed=src/vrtc/bridge.cc");
+}
+
 fn main() {
     hbb_common::gen_version();
     install_android_deps();
@@ -105,6 +135,9 @@ fn main() {
     }
     if target_os == "android" {
         build_android_ifaddrs();
+    }
+    if target_os == "linux" {
+        build_vrtc_bridge();
     }
     println!("cargo:rerun-if-changed=build.rs");
 }

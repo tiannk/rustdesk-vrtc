@@ -483,6 +483,15 @@ fn get_capturer_monitor(
     }
 
     let (origin, width, height) = (display.origin(), display.width(), display.height());
+    #[cfg(target_os = "linux")]
+    if crate::vrtc::enabled() {
+        // The RTC publisher mirrors this capturer's resolution, capped at 4K.
+        if let Err(err) =
+            crate::vrtc::init_publisher(width.min(3840) as i32, height.min(2160) as i32)
+        {
+            log::error!("Failed to initialize RTC video publisher: {err}");
+        }
+    }
     let name = display.name();
     log::debug!(
         "#displays={}, current={}, origin: {:?}, width={}, height={}, cpus={}/{}, name:{}",
