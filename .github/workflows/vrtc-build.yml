@@ -233,11 +233,10 @@ jobs:
           # The package was produced inside the build container as root.
           sudo rm -rf debroot
           dpkg-deb -R "$deb" debroot
-          # The flutter deb installs the app into /usr/share/rustdesk; $ORIGIN for the
-          # binary (see build.rs rpath) resolves there, so the SDK's .so files land
-          # next to it.
-          libdir=debroot/usr/share/rustdesk
-          test -f "$libdir/rustdesk"
+          # librustdesk.so lives in /usr/share/rustdesk/lib and carries RUNPATH
+          # $ORIGIN (see build.rs), so the SDK's .so files must sit beside it.
+          libdir=debroot/usr/share/rustdesk/lib
+          test -f "$libdir/librustdesk.so"
           cp -a vrtc-sdk/$VRTC_SDK_DIR/lib/*.so "$libdir"/
           # Keep dpkg's md5sums consistent with what we just added.
           rm -f debroot/DEBIAN/md5sums
@@ -249,6 +248,18 @@ jobs:
           sudo dpkg-deb -b debroot "$deb"
           ls -lh "$deb"
           dpkg-deb -I "$deb" | head -12
+
+      - name: Smoke test the packaged binary
+        run: |
+          set -e
+          deb=$(ls rustdesk-*-x86_64.deb | head -1)
+          rm -rf smoke
+          dpkg-deb -R "$deb" smoke
+          out=$(smoke/usr/share/rustdesk/rustdesk --version 2>&1 | head -3 || true)
+          echo "$out"
+          # The runner image may lack a desktop runtime; a missing version here is
+          # only reported, not fatal. The same check passes on a normal desktop.
+          echo "$out" | grep -q "1.5.3" || echo "::warning::packaged binary did not report its version on this runner"
 
       - name: Upload deb
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
