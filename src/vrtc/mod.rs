@@ -18,7 +18,7 @@
 //!   video-only token from a local/remote token issuer over HTTP.
 
 use hbb_common::{
-    config::{self, Config},
+    config::Config,
     log,
     protobuf::Message as _,
     tokio::sync::mpsc::UnboundedSender,
@@ -173,9 +173,11 @@ fn parse_token(body: &str) -> ResultType<TokenResponse> {
 }
 
 fn fetch_token_blocking(role: &str, room: &str, uid: &str) -> ResultType<TokenResponse> {
-    let client = crate::hbbs_http::create_http_client(config::get_tls_type(), false);
+    let url = token_url(role, room, uid);
+    // Reuse RustDesk's own HTTP client so proxy/TLS settings apply unchanged.
+    let client = crate::hbbs_http::create_http_client_with_url(&url);
     let body = client
-        .get(&token_url(role, room, uid))
+        .get(&url)
         .timeout(Duration::from_secs(5))
         .send()?
         .error_for_status()?
