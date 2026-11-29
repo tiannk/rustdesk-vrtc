@@ -27,12 +27,12 @@ use hbb_common::{
 use serde::Deserialize;
 use std::{
     ffi::{c_char, c_int, CString},
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 
 #[cfg(target_os = "linux")]
-unsafe extern "C" {
+extern "C" {
     fn vrtc_init(
         app_id: *const c_char,
         token: *const c_char,
@@ -70,15 +70,15 @@ struct TokenResponse {
 
 struct Session {
     #[cfg(target_os = "linux")]
-    _app_id: CString,
+    _app_id: Arc<CString>,
     #[cfg(target_os = "linux")]
-    _token: CString,
+    _token: Arc<CString>,
     #[cfg(target_os = "linux")]
-    _room_id: CString,
+    _room_id: Arc<CString>,
     #[cfg(target_os = "linux")]
-    _uid: CString,
+    _uid: Arc<CString>,
     #[cfg(target_os = "linux")]
-    _remote_uid: CString,
+    _remote_uid: Arc<CString>,
     publisher: bool,
 }
 
@@ -192,15 +192,15 @@ fn store_session(
 ) -> ResultType<()> {
     let session = Session {
         #[cfg(target_os = "linux")]
-        _app_id: CString::new(token.app_id)?,
+        _app_id: Arc::new(CString::new(token.app_id)?),
         #[cfg(target_os = "linux")]
-        _token: CString::new(token.token)?,
+        _token: Arc::new(CString::new(token.token)?),
         #[cfg(target_os = "linux")]
-        _room_id: CString::new(token.room_id)?,
+        _room_id: Arc::new(CString::new(token.room_id)?),
         #[cfg(target_os = "linux")]
-        _uid: CString::new(token.uid)?,
+        _uid: Arc::new(CString::new(token.uid)?),
         #[cfg(target_os = "linux")]
-        _remote_uid: CString::new(remote_uid)?,
+        _remote_uid: Arc::new(CString::new(remote_uid)?),
         publisher,
     };
     let mut lock = state().lock().unwrap();
@@ -244,18 +244,29 @@ pub fn init_subscriber(peer_id: &str, sink: UnboundedSender<RtcFrame>) -> Result
 
 #[cfg(target_os = "linux")]
 fn start_engine(publisher: bool, width: i32, height: i32) -> ResultType<()> {
-    let lock = state().lock().unwrap();
-    let session = lock
-        .session
-        .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("RTC session not initialized"))?;
+    // Clone the C strings out and drop the lock before calling into the SDK:
+    // the engine may invoke observers (which take the same lock) while joining.
+    let (app_id, token, room_id, uid, remote_uid) = {
+        let lock = state().lock().unwrap();
+        let session = lock
+            .session
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("RTC session not initialized"))?;
+        (
+            session._app_id.clone(),
+            session._token.clone(),
+            session._room_id.clone(),
+            session._uid.clone(),
+            session._remote_uid.clone(),
+        )
+    };
     let rc = unsafe {
         vrtc_init(
-            session._app_id.as_ptr(),
-            session._token.as_ptr(),
-            session._room_id.as_ptr(),
-            session._uid.as_ptr(),
-            session._remote_uid.as_ptr(),
+            app_id.as_ptr(),
+            token.as_ptr(),
+            room_id.as_ptr(),
+            uid.as_ptr(),
+            remote_uid.as_ptr(),
             if publisher { 1 } else { 0 },
             width,
             height,
@@ -278,7 +289,7 @@ fn start_engine(_publisher: bool, _width: i32, _height: i32) -> ResultType<()> {
 }
 
 #[cfg(target_os = "linux")]
-unsafe extern "C" fn on_encoded_frame(
+extern "C" fn on_encoded_frame(
     display: c_int,
     data: *const u8,
     size: c_int,
@@ -292,7 +303,7 @@ unsafe extern "C" fn on_encoded_frame(
     }
     let frame = RtcFrame {
         display,
-        data: std::slice::from_raw_parts(data, size as usize).to_vec(),
+        data: unsafe { std::slice::from_raw_parts(data, size as usize) }.to_vec(),
         width,
         height,
         key: key != 0,
@@ -393,4 +404,6 @@ pub fn frame_to_message(frame: &RtcFrame) -> Option<Vec<u8>> {
     msg.set_video_frame(vf);
     msg.write_to_bytes().ok()
 }
+
+
 
