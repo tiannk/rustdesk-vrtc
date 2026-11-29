@@ -208,7 +208,7 @@ int vrtc_push(int codec, int key, int64_t pts_us, const uint8_t* data, int size,
 void vrtc_fini(void) {
     if (g_room) {
         g_room->leaveRoom();
-        g_room->release();
+        g_room->destroy();
         g_room = nullptr;
     }
     {
