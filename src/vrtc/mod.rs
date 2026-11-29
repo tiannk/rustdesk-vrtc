@@ -18,6 +18,8 @@
 //!   video-only token from a local/remote token issuer over HTTP.
 
 use hbb_common::{
+    anyhow::anyhow,
+    bail,
     config::Config,
     log,
     protobuf::Message as _,
@@ -167,7 +169,7 @@ fn token_url(role: &str, room: &str, uid: &str) -> String {
 fn parse_token(body: &str) -> ResultType<TokenResponse> {
     let parsed: TokenResponse = serde_json::from_str(body)?;
     if parsed.token.is_empty() || parsed.app_id.is_empty() || parsed.room_id.is_empty() {
-        anyhow::bail!("RTC token issuer returned an incomplete response");
+        bail!("RTC token issuer returned an incomplete response");
     }
     Ok(parsed)
 }
@@ -177,7 +179,7 @@ fn fetch_token_blocking(role: &str, room: &str, uid: &str) -> ResultType<TokenRe
     // Reuse RustDesk's own HTTP client so proxy/TLS settings apply unchanged.
     let client = crate::hbbs_http::create_http_client_with_url(&url);
     let body = client
-        .get(&url)
+        .get(url.as_str())
         .timeout(Duration::from_secs(5))
         .send()?
         .error_for_status()?
@@ -253,7 +255,7 @@ fn start_engine(publisher: bool, width: i32, height: i32) -> ResultType<()> {
         let session = lock
             .session
             .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("RTC session not initialized"))?;
+            .ok_or_else(|| anyhow!("RTC session not initialized"))?;
         (
             session._app_id.clone(),
             session._token.clone(),
@@ -279,7 +281,7 @@ fn start_engine(publisher: bool, width: i32, height: i32) -> ResultType<()> {
         )
     };
     if rc != 0 {
-        anyhow::bail!("Volcengine RTC engine init failed: {rc}");
+        bail!("Volcengine RTC engine init failed: {rc}");
     }
     log::info!("Volcengine RTC engine joined room (publisher={publisher}, {width}x{height})");
     Ok(())
@@ -355,7 +357,7 @@ fn publish_encoded(codec: i32, key: bool, pts_us: i64, data: &[u8], width: i32, 
             )
         };
         if rc != 0 {
-            anyhow::bail!("Volcengine RTC push failed: {rc}");
+            bail!("Volcengine RTC push failed: {rc}");
         }
     }
     #[cfg(not(target_os = "linux"))]
@@ -406,6 +408,7 @@ pub fn frame_to_message(frame: &RtcFrame) -> Option<Vec<u8>> {
     msg.set_video_frame(vf);
     msg.write_to_bytes().ok()
 }
+
 
 
 
