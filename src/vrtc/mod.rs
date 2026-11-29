@@ -323,9 +323,11 @@ extern "C" fn on_encoded_frame(
 
 pub fn stop() {
     #[cfg(target_os = "linux")]
-    unsafe {
-        vrtc_fini()
-    };
+    {
+        unsafe {
+            vrtc_fini();
+        }
+    }
     let mut lock = state().lock().unwrap();
     lock.session = None;
     lock.frames = None;
@@ -392,7 +394,7 @@ pub fn frame_to_message(frame: &RtcFrame) -> Option<Vec<u8>> {
     vf.display = frame.display;
     let frames = EncodedVideoFrames {
         frames: vec![EncodedVideoFrame {
-            data: frame.data.clone(),
+            data: frame.data.clone().into(),
             key: frame.key,
             pts: 0,
             ..Default::default()
