@@ -230,7 +230,8 @@ jobs:
           set -e
           deb=$(ls rustdesk-*-x86_64.deb | head -1)
           echo "patching $deb"
-          rm -rf debroot
+          # The package was produced inside the build container as root.
+          sudo rm -rf debroot
           dpkg-deb -R "$deb" debroot
           # The flutter deb installs the app into /usr/share/rustdesk; $ORIGIN for the
           # binary (see build.rs rpath) resolves there, so the SDK's .so files land
@@ -245,8 +246,9 @@ jobs:
               | while read -r f; do
                   printf '%s  /%s\n' "$(md5sum "$f" | cut -d' ' -f1)" "$f"
                 done ) > debroot/DEBIAN/md5sums
-          dpkg-deb -b debroot "$deb"
+          sudo dpkg-deb -b debroot "$deb"
           ls -lh "$deb"
+          dpkg-deb -I "$deb" | head -12
 
       - name: Upload deb
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
