@@ -190,7 +190,7 @@ jobs:
             pushd /workspace
             export VCPKG_ROOT=/opt/artifacts/vcpkg
             export VOLCENGINE_RTC_SDK=/workspace/vrtc-sdk/${{ env.VRTC_SDK_DIR }}
-            export LD_LIBRARY_PATH=$VOLCENGINE_RTC_SDK/lib:$LD_LIBRARY_PATH
+            export LD_LIBRARY_PATH="$VOLCENGINE_RTC_SDK/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
             echo "RTC SDK: $VOLCENGINE_RTC_SDK"
             cargo build --locked --lib --features hwcodec,flutter,unix-file-copy-paste --release
             rm -rf target/release/deps target/release/build
@@ -218,36 +218,28 @@ jobs:
               mv "$name" "${name%%.deb}-x86_64.deb"
             done
 
-            echo -e "start packaging fedora package"
-            HBB=`pwd` rpmbuild ./res/rpm-flutter.spec -bb
-            pushd ~/rpmbuild/RPMS/x86_64
-            for name in rustdesk*??.rpm; do
-                mv "$name" /workspace/"${name%%.rpm}.rpm"
-            done
-
-            echo -e "start packaging suse package"
-            pushd /workspace
-            HBB=`pwd` rpmbuild ./res/rpm-flutter-suse.spec -bb
-            pushd ~/rpmbuild/RPMS/x86_64
-            for name in rustdesk*??.rpm; do
-                mv "$name" /workspace/"${name%%.rpm}-suse.rpm"
-            done
-
       - name: Bundle RTC SDK libraries into the deb
         run: |
           set -e
           deb=$(ls rustdesk-*-x86_64.deb | head -1)
           echo "patching $deb"
-          rm -rf /tmp/debroot
-          dpkg-deb -R "$deb" /tmp/debroot
-          libdir=""
-          for d in /tmp/debroot/usr/lib/rustdesk /tmp/debroot/usr/lib64/rustdesk /tmp/debroot/usr/lib; do
-            if [ -d "$d" ]; then libdir="$d"; break; fi
-          done
-          echo "libdir=$libdir"
-          ls "$libdir" | head -20
+          rm -rf debroot
+          dpkg-deb -R "$deb" debroot
+          # The flutter deb installs the app into /usr/share/rustdesk; $ORIGIN for the
+          # binary (see build.rs rpath) resolves there, so the SDK's .so files land
+          # next to it.
+          libdir=debroot/usr/share/rustdesk
+          test -f "$libdir/rustdesk"
           cp -a vrtc-sdk/$VRTC_SDK_DIR/lib/*.so "$libdir"/
-          dpkg-deb -b /tmp/debroot "$deb"
+          # Keep dpkg's md5sums consistent with what we just added.
+          rm -f debroot/DEBIAN/md5sums
+          ( cd debroot && find . -type f ! -path "./DEBIAN/*" \
+              | sed 's|^\./||' \
+              | while read -r f; do
+                  printf '%s  /%s\n' "$(md5sum "$f" | cut -d' ' -f1)" "$f"
+                done ) > debroot/DEBIAN/md5sums
+          dpkg-deb -b debroot "$deb"
+          ls -lh "$deb"
 
       - name: Upload deb
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -255,10 +247,3 @@ jobs:
           name: rustdesk-${{ env.VERSION }}-vrtc-x86_64.deb
           path: rustdesk-${{ env.VERSION }}-x86_64.deb
           if-no-files-found: error
-
-      - name: Upload rpm
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: rustdesk-${{ env.VERSION }}-vrtc-rpm
-          path: rustdesk-*.rpm
-          if-no-files-found: warn
