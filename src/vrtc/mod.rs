@@ -63,15 +63,6 @@ extern "C" {
         v_stride: c_int,
         timestamp_us: i64,
     ) -> c_int;
-    fn vrtc_push(
-        codec: c_int,
-        key: c_int,
-        pts_us: i64,
-        data: *const u8,
-        size: c_int,
-        width: c_int,
-        height: c_int,
-    ) -> c_int;
     fn vrtc_fini();
 }
 
@@ -95,6 +86,9 @@ struct Session {
     _uid: Arc<CString>,
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     _remote_uid: Arc<CString>,
+    /// app_id, token, room, uid — kept as strings for the JNI publisher.
+    #[cfg(target_os = "android")]
+    _ids: (String, String, String, String),
     publisher: bool,
 }
 
@@ -221,6 +215,8 @@ fn store_session(
         _uid: Arc::new(CString::new(token.uid)?),
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         _remote_uid: Arc::new(CString::new(remote_uid)?),
+        #[cfg(target_os = "android")]
+        _ids: (token.app_id, token.token, token.room_id, token.uid),
         publisher,
     };
     let mut lock = state().lock().unwrap();
@@ -274,7 +270,10 @@ pub fn init_subscriber(peer_id: &str, sink: UnboundedSender<RtcFrame>) -> Result
     let token = fetch_token_blocking("subscriber", &room, &uid)?;
     {
         let mut lock = state().lock().unwrap();
-        lock.session = Some(Session { publisher: false });
+        lock.session = Some(Session {
+            publisher: false,
+            _ids: Default::default(),
+        });
         lock.frames = Some(sink);
         lock.size = (0, 0);
     }
@@ -328,7 +327,26 @@ fn start_engine(publisher: bool, width: i32, height: i32) -> ResultType<()> {
     Ok(())
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+/// Android host role: the engine lives in the Java bridge, so the session is
+/// started through [`android::start_publisher`] instead of the native shim.
+/// Subscribers on Android go through `init_subscriber` and never reach here.
+#[cfg(target_os = "android")]
+fn start_engine(publisher: bool, width: i32, height: i32) -> ResultType<()> {
+    if !publisher {
+        return Ok(());
+    }
+    let (app_id, token, room_id, uid) = {
+        let lock = state().lock().unwrap();
+        let session = lock
+            .session
+            .as_ref()
+            .ok_or_else(|| anyhow!("RTC session not initialized"))?;
+        session._ids.clone()
+    };
+    android::start_publisher(&app_id, &token, &room_id, &uid, width, height)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "android")))]
 fn start_engine(_publisher: bool, _width: i32, _height: i32) -> ResultType<()> {
     Ok(())
 }
@@ -393,36 +411,13 @@ pub fn is_publisher() -> bool {
         .unwrap_or(false)
 }
 
-fn publish_encoded(codec: i32, key: bool, pts_us: i64, data: &[u8], width: i32, height: i32) -> ResultType<()> {
-    #[cfg(any(target_os = "linux", target_os = "windows"))]
-    {
-        let rc = unsafe {
-            vrtc_push(
-                codec,
-                if key { 1 } else { 0 },
-                pts_us,
-                data.as_ptr(),
-                data.len() as c_int,
-                width,
-                height,
-            )
-        };
-        if rc != 0 {
-            bail!("Volcengine RTC push failed: {rc}");
-        }
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-    let _ = (codec, key, pts_us, data, width, height);
-    Ok(())
-}
-
 /// Host side: hand one captured I420 frame to the SDK, which encodes it.
 ///
 /// RustDesk's software encoders emit VP9/AV1 when the machine has no hardware
 /// H.264/H.265 encoder, and the SDK's external encoded-frame API only accepts
 /// H.264/ByteVC1, so the raw frame path is the one that works everywhere.
 pub fn publish_raw_frame(fmt: &scrap::EncodeYuvFormat, yuv: &[u8], pts_us: i64) -> ResultType<()> {
-    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
     {
         if fmt.pixfmt != scrap::Pixfmt::I420 || fmt.stride.len() < 3 {
             return Ok(());
@@ -431,6 +426,7 @@ pub fn publish_raw_frame(fmt: &scrap::EncodeYuvFormat, yuv: &[u8], pts_us: i64) 
         if yuv.len() <= fmt.v + fmt.stride[1] * chroma_h {
             return Ok(());
         }
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         let rc = unsafe {
             vrtc_push_raw(
                 fmt.w as c_int,
@@ -444,30 +440,30 @@ pub fn publish_raw_frame(fmt: &scrap::EncodeYuvFormat, yuv: &[u8], pts_us: i64) 
                 pts_us,
             )
         };
+        #[cfg(target_os = "android")]
+        let rc = match android::push_raw(
+            &yuv[..fmt.u],
+            fmt.stride[0] as i32,
+            &yuv[fmt.u..fmt.v],
+            fmt.stride[1] as i32,
+            &yuv[fmt.v..],
+            fmt.stride[2] as i32,
+            fmt.w as i32,
+            fmt.h as i32,
+            pts_us,
+        ) {
+            Ok(()) => 0,
+            Err(err) => {
+                log::error!("Volcengine RTC raw push failed: {err}");
+                -1
+            }
+        };
         if rc != 0 {
             bail!("Volcengine RTC raw push failed: {rc}");
         }
     }
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    #[cfg(not(any(target_os = "android", target_os = "linux", target_os = "windows")))]
     let _ = (fmt, yuv, pts_us);
-    Ok(())
-}
-
-/// Host side: take one encoded `VideoFrame` produced by RustDesk's encoder and
-/// push every access unit in it into the RTC SDK.
-pub fn publish_video_frame(vf: &base::message_proto::VideoFrame) -> ResultType<()> {
-    use base::message_proto::video_frame::Union;
-
-    let (frames, codec) = match &vf.union {
-        Some(Union::H264s(frames)) => (&frames.frames, 1),
-        Some(Union::H265s(frames)) => (&frames.frames, 2),
-        // VP8/VP9/AV1/RGB are not used by the external encoded RTC source.
-        _ => return Ok(()),
-    };
-    let (width, height) = state().lock().unwrap().size;
-    for frame in frames {
-        publish_encoded(codec, frame.key, frame.pts, &frame.data, width, height)?;
-    }
     Ok(())
 }
 

@@ -483,7 +483,7 @@ fn get_capturer_monitor(
     }
 
     let (origin, width, height) = (display.origin(), display.width(), display.height());
-    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    #[cfg(any(target_os = "android", target_os = "linux", target_os = "windows"))]
     if crate::vrtc::enabled() {
         // The RTC publisher mirrors this capturer's resolution, capped at 4K.
         if let Err(err) =

@@ -482,8 +482,10 @@ impl Subscriber for ConnInner {
     #[inline]
     fn send(&mut self, msg: Arc<Message>) {
         if crate::vrtc::enabled() && crate::vrtc::is_publisher() {
-            if let Some(message::Union::VideoFrame(vf)) = &msg.union {
-                allow_err!(crate::vrtc::publish_video_frame(vf));
+            if let Some(message::Union::VideoFrame(_)) = &msg.union {
+                // Video leaves through the RTC SDK as raw I420 frames straight
+                // from the capturer (video_service.rs), and the SDK encodes
+                // them itself, so RustDesk's own encoded frames are dropped.
                 return;
             }
         }
