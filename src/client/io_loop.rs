@@ -169,7 +169,7 @@ impl<T: InvokeUiSession> Remote<T> {
         // normal receive path (including the first-frame handling) runs unchanged.
         // The keep-alive sender parks this branch when RTC is off.
         let (vrtc_tx, mut rx_vrtc) = mpsc::unbounded_channel::<crate::vrtc::RtcFrame>();
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         if crate::vrtc::enabled() {
             let peer_id = self.handler.get_id();
             if let Err(err) = crate::vrtc::init_subscriber(&peer_id, vrtc_tx.clone()) {
