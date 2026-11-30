@@ -9,29 +9,20 @@ use super::deliver_frame;
 use hbb_common::{anyhow::anyhow, bail, log, ResultType};
 use jni::{
     objects::{JByteArray, JClass, JValue},
-    sys::{jboolean, jbyte, jint, JavaVM as RawJavaVM, JNI_VERSION_1_6},
+    sys::{jboolean, jbyte, jint},
     JavaVM,
 };
-use std::{
-    ffi::c_void,
-    sync::OnceLock,
-};
 
-static JAVA_VM: OnceLock<JavaVM> = OnceLock::new();
-
-/// Captured when Flutter's embedding loads librustdesk.so.
-#[no_mangle]
-pub extern "system" fn JNI_OnLoad(vm: *mut RawJavaVM, _reserved: *mut c_void) -> jint {
-    if !vm.is_null() {
-        // SAFETY: the JVM hands us a live JavaVM* for the lifetime of the process.
-        match unsafe { JavaVM::from_raw(vm) } {
-            Ok(vm) => {
-                let _ = JAVA_VM.set(vm);
-            }
-            Err(err) => log::error!("RTC: could not keep the JavaVM handle: {err}"),
-        }
+/// The JVM handle captured by RustDesk's own `JNI_OnLoad`
+/// (`libs/scrap/src/android/ffi.rs`), read back through `ndk-context`.
+fn java_vm() -> ResultType<JavaVM> {
+    let ptr = ndk_context::android_context().vm();
+    if ptr.is_null() {
+        bail!("RTC: Android JavaVM is not available");
     }
-    JNI_VERSION_1_6
+    // SAFETY: ndk-context stores the JavaVM* handed over at library load and the
+    // JVM outlives this library.
+    Ok(unsafe { JavaVM::from_raw(ptr.cast())? })
 }
 
 /// Subscribes to `room` and asks the SDK for the publisher's encoded stream.
@@ -42,9 +33,7 @@ pub fn start(
     uid: &str,
     remote_uid: &str,
 ) -> ResultType<()> {
-    let vm = JAVA_VM
-        .get()
-        .ok_or_else(|| anyhow!("RTC: JavaVM was not captured (JNI_OnLoad missing)"))?;
+    let vm = java_vm()?;
     let mut env = vm.attach_current_thread()?;
     let class = env.find_class("com/vrtc/VrtcBridge")?;
     let app_id = env.new_string(app_id)?;
@@ -75,7 +64,7 @@ pub fn start(
 }
 
 pub fn stop() {
-    let Some(vm) = JAVA_VM.get() else {
+    let Ok(vm) = java_vm() else {
         return;
     };
     let Ok(mut env) = vm.attach_current_thread() else {
