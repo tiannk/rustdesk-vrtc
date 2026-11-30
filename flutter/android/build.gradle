@@ -29,6 +29,8 @@ allprojects {
         google()
         jcenter()
         maven { url 'https://jitpack.io' }
+        // Volcengine RTC SDK ships as a local AAR staged by CI.
+        flatDir { dirs "${rootDir}/app/libs" }
     }
 }
 

@@ -33,6 +33,9 @@ use std::{
     time::Duration,
 };
 
+#[cfg(target_os = "android")]
+pub mod android;
+
 #[cfg(target_os = "linux")]
 extern "C" {
     fn vrtc_init(
@@ -237,6 +240,7 @@ pub fn init_publisher(width: i32, height: i32) -> ResultType<()> {
 }
 
 /// Viewer side: subscribe to the room of the remote device and hand frames back.
+#[cfg(not(target_os = "android"))]
 pub fn init_subscriber(peer_id: &str, sink: UnboundedSender<RtcFrame>) -> ResultType<()> {
     let room = room_for(peer_id);
     let uid = format!("client-{}", sanitize_id(peer_id));
@@ -244,6 +248,30 @@ pub fn init_subscriber(peer_id: &str, sink: UnboundedSender<RtcFrame>) -> Result
     let token = fetch_token_blocking("subscriber", &room, &uid)?;
     store_session(token, false, &format!("host-{}", sanitize_id(peer_id)), (0, 0), Some(sink))?;
     start_engine(false, 0, 0)
+}
+
+/// Viewer side on Android: the RTC SDK is Java-only, so the session is started
+/// through the JNI bridge in [`android`].
+#[cfg(target_os = "android")]
+pub fn init_subscriber(peer_id: &str, sink: UnboundedSender<RtcFrame>) -> ResultType<()> {
+    let room = room_for(peer_id);
+    let uid = format!("client-{}", sanitize_id(peer_id));
+    let remote_uid = format!("host-{}", sanitize_id(peer_id));
+    stop();
+    let token = fetch_token_blocking("subscriber", &room, &uid)?;
+    {
+        let mut lock = state().lock().unwrap();
+        lock.session = Some(Session { publisher: false });
+        lock.frames = Some(sink);
+        lock.size = (0, 0);
+    }
+    android::start(
+        &token.app_id,
+        &token.token,
+        &token.room_id,
+        &token.uid,
+        &remote_uid,
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -305,12 +333,18 @@ extern "C" fn on_encoded_frame(
     if data.is_null() || size <= 0 {
         return;
     }
+    let bytes = unsafe { std::slice::from_raw_parts(data, size as usize) }.to_vec();
+    deliver_frame(display, bytes, width, height, key != 0, codec);
+}
+
+/// Hands one encoded frame to whoever is consuming the RTC subscription.
+fn deliver_frame(display: i32, data: Vec<u8>, width: i32, height: i32, key: bool, codec: i32) {
     let frame = RtcFrame {
         display,
-        data: unsafe { std::slice::from_raw_parts(data, size as usize) }.to_vec(),
+        data,
         width,
         height,
-        key: key != 0,
+        key,
         codec: if codec == 2 { 2 } else { 1 },
     };
     let sink = state().lock().unwrap().frames.clone();
@@ -328,6 +362,8 @@ pub fn stop() {
             vrtc_fini();
         }
     }
+    #[cfg(target_os = "android")]
+    android::stop();
     let mut lock = state().lock().unwrap();
     lock.session = None;
     lock.frames = None;
@@ -410,6 +446,7 @@ pub fn frame_to_message(frame: &RtcFrame) -> Option<Vec<u8>> {
     msg.set_video_frame(vf);
     msg.write_to_bytes().ok()
 }
+
 
 
 

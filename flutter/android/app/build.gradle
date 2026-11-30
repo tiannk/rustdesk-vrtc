@@ -86,6 +86,7 @@ android {
     compileSdkVersion 36
     sourceSets {
         main.java.srcDirs += 'src/main/kotlin'
+        main.java.srcDirs += 'src/vrtc/java'
 
         main.proto.srcDirs += '../../../libs/base/protos'
         main.proto.includes += "message.proto"
@@ -137,4 +138,5 @@ dependencies {
     implementation("org.jetbrains.kotlin:kotlin-stdlib") { version { strictly("1.9.10") } }
     implementation 'com.caverock:androidsvg-aar:1.4'
     implementation "rustls:rustls-platform-verifier:0.1.1"
+    implementation(name: 'VolcEngineRTC', ext: 'aar')
 }
