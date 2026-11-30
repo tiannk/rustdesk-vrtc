@@ -5,3 +5,11 @@
 
 # Keep rustls-platform-verifier classes for JNI
 -keep, includedescriptorclasses class org.rustls.platformverifier.** { *; }
+
+# Volcengine RTC SDK references vendor-specific classes that only exist on
+# particular devices (e.g. hihonor audio kit); R8 fails on the missing
+# references unless they are marked dontwarn.
+-dontwarn com.hihonor.android.**
+-keep class com.hihonor.android.** { *; }
+-dontwarn com.ss.bytertc.**
+-keep class com.ss.bytertc.** { *; }

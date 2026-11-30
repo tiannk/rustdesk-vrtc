@@ -36,7 +36,7 @@ use std::{
 #[cfg(target_os = "android")]
 pub mod android;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 extern "C" {
     fn vrtc_init(
         app_id: *const c_char,
@@ -74,15 +74,15 @@ struct TokenResponse {
 }
 
 struct Session {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     _app_id: Arc<CString>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     _token: Arc<CString>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     _room_id: Arc<CString>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     _uid: Arc<CString>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     _remote_uid: Arc<CString>,
     publisher: bool,
 }
@@ -198,15 +198,15 @@ fn store_session(
     frames: Option<UnboundedSender<RtcFrame>>,
 ) -> ResultType<()> {
     let session = Session {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         _app_id: Arc::new(CString::new(token.app_id)?),
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         _token: Arc::new(CString::new(token.token)?),
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         _room_id: Arc::new(CString::new(token.room_id)?),
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         _uid: Arc::new(CString::new(token.uid)?),
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         _remote_uid: Arc::new(CString::new(remote_uid)?),
         publisher,
     };
@@ -274,7 +274,7 @@ pub fn init_subscriber(peer_id: &str, sink: UnboundedSender<RtcFrame>) -> Result
     )
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 fn start_engine(publisher: bool, width: i32, height: i32) -> ResultType<()> {
     // Clone the C strings out and drop the lock before calling into the SDK:
     // the engine may invoke observers (which take the same lock) while joining.
@@ -315,12 +315,12 @@ fn start_engine(publisher: bool, width: i32, height: i32) -> ResultType<()> {
     Ok(())
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
 fn start_engine(_publisher: bool, _width: i32, _height: i32) -> ResultType<()> {
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 extern "C" fn on_encoded_frame(
     display: c_int,
     data: *const u8,
@@ -356,7 +356,7 @@ fn deliver_frame(display: i32, data: Vec<u8>, width: i32, height: i32, key: bool
 }
 
 pub fn stop() {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     {
         unsafe {
             vrtc_fini();
@@ -381,7 +381,7 @@ pub fn is_publisher() -> bool {
 }
 
 fn publish_encoded(codec: i32, key: bool, pts_us: i64, data: &[u8], width: i32, height: i32) -> ResultType<()> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     {
         let rc = unsafe {
             vrtc_push(
@@ -398,7 +398,7 @@ fn publish_encoded(codec: i32, key: bool, pts_us: i64, data: &[u8], width: i32, 
             bail!("Volcengine RTC push failed: {rc}");
         }
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     let _ = (codec, key, pts_us, data, width, height);
     Ok(())
 }

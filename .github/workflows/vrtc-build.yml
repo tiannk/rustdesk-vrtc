@@ -13,6 +13,7 @@ on:
       - "src/**"
       - "build.rs"
       - "Cargo.toml"
+      - "Cargo.lock"
       - ".github/workflows/vrtc-build.yml"
 
 permissions:
@@ -32,6 +33,9 @@ env:
   ANDROID_SIGNING_KEY: "${{ secrets.ANDROID_SIGNING_KEY }}"
   VRTC_SDK_TAG: "vrtc-sdk-linux-3.60.107.800"
   VRTC_SDK_DIR: "VolcEngineRTC_Linux_3.60.107.800_x86_64_Release"
+  VRTC_SDK_WINDOWS_TAG: "vrtc-sdk-windows-3.60.107.2100"
+  VRTC_SDK_WINDOWS_DIR: "VolcEngineRTC_Windows_3.60.107.2100"
+  LLVM_VERSION: "15.0.6"
 
 jobs:
   generate-bridge:
@@ -242,6 +246,16 @@ jobs:
           libdir=debroot/usr/share/rustdesk/lib
           test -f "$libdir/librustdesk.so"
           cp -a vrtc-sdk/$VRTC_SDK_DIR/lib/*.so "$libdir"/
+          # glibc >= 2.41 refuses to dlopen an object that asks for an executable
+          # stack, which the SDK's .so files do; none of them run stack code.
+          # Clear the executable-stack flag on the SDK .so files: glibc >= 2.41
+          # refuses to dlopen objects that ask for an exec stack. The runner's
+          # patchelf is too old for --clear-execstack, so use the in-repo helper.
+          python3 .github/scripts/clear_execstack.py "$libdir"/*.so
+          # librustdesk.so needs libEGL at load time.
+          if ! grep -q '^Depends:.*libegl1' debroot/DEBIAN/control; then
+            sed -i 's/^Depends: /Depends: libegl1, /' debroot/DEBIAN/control
+          fi
           # Keep dpkg's md5sums consistent with what we just added.
           rm -f debroot/DEBIAN/md5sums
           ( cd debroot && find . -type f ! -path "./DEBIAN/*" \
@@ -544,3 +558,145 @@ jobs:
           name: rustdesk-${{ env.VERSION }}-${{ matrix.job.arch }}.apk
           path: ${{steps.sign-rustdesk.outputs.signedReleaseFile}}
 
+  build-rustdesk-windows:
+    name: build rustdesk windows (RTC) x86_64
+    needs: [generate-bridge]
+    runs-on: windows-2022
+    steps:
+      - name: Export GitHub Actions cache environment variables
+        uses: actions/github-script@d7906e4ad0b1822421a7e6a35d5ca353c962f410 # v6
+        with:
+          script: |
+            core.exportVariable('ACTIONS_CACHE_URL', process.env.ACTIONS_CACHE_URL || '');
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
+
+      - name: Checkout source code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          submodules: recursive
+
+      - name: Download Volcengine RTC Windows SDK
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: powershell
+        run: |
+          gh release download $env:VRTC_SDK_WINDOWS_TAG --repo ${{ github.repository }} --pattern "vrtc-sdk-windows.zip" --dir "$env:RUNNER_TEMP\vrtc-dl"
+          Expand-Archive -Path "$env:RUNNER_TEMP\vrtc-dl\vrtc-sdk-windows.zip" -DestinationPath "$env:RUNNER_TEMP\vrtc-sdk" -Force
+          $sdk = "$env:RUNNER_TEMP\vrtc-sdk\$env:VRTC_SDK_WINDOWS_DIR\VolcEngineRTC"
+          Add-Content -Path $env:GITHUB_ENV -Value "VOLCENGINE_RTC_SDK=$sdk"
+          Get-ChildItem "$sdk\lib\x64" | Select-Object Name
+
+      - name: Restore bridge files
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: bridge-artifact
+          path: ./
+
+      - name: Install LLVM and Clang
+        uses: KyleMayes/install-llvm-action@ebc0426251bc40c7cd31162802432c68818ab8f0 # v2.0.9
+        with:
+          version: ${{ env.LLVM_VERSION }}
+
+      - name: Install flutter
+        id: flutter
+        uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225 # v2.12.0
+        with:
+          channel: "stable"
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          architecture: x64
+
+      - name: Replace engine with rustdesk custom flutter engine
+        shell: powershell
+        run: |
+          flutter doctor -v
+          flutter precache --windows
+          Invoke-WebRequest -Uri https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip -OutFile windows-x64-release.zip
+          Expand-Archive -Path windows-x64-release.zip -DestinationPath windows-x64-release
+          mv -Force windows-x64-release/*  C:/hostedtoolcache/windows/flutter/stable-${{ env.FLUTTER_VERSION }}-x64/bin/cache/artifacts/engine/windows-x64-release/
+
+      - name: Patch flutter
+        shell: bash
+        run: |
+          cp .github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff $(dirname $(dirname $(which flutter)))
+          cd $(dirname $(dirname $(which flutter)))
+          git apply flutter_3.24.4_dropdown_menu_enableFilter.diff
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: x86_64-pc-windows-msvc
+          components: "rustfmt"
+
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          prefix-key: "windows-rtc"
+
+      - name: Setup vcpkg with Github Actions binary cache
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgDirectory: C:\vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: false
+
+      - name: Install vcpkg dependencies
+        env:
+          VCPKG_DEFAULT_HOST_TRIPLET: x64-windows-static
+        shell: bash
+        run: |
+          if ! $VCPKG_ROOT/vcpkg \
+            install \
+            --triplet x64-windows-static \
+            --x-install-root="$VCPKG_ROOT/installed"; then
+            find "${VCPKG_ROOT}/" -name "*.log" | while read -r _1; do
+              echo "$_1:"
+              echo "======"
+              cat "$_1"
+              echo "======"
+              echo ""
+            done
+            exit 1
+          fi
+          head -n 100 "${VCPKG_ROOT}/buildtrees/ffmpeg/build-x64-windows-static-rel-out.log" || true
+
+      - name: Build rustdesk
+        shell: powershell
+        run: |
+          python3 .\build.py --portable --flutter --skip-portable-pack --hwcodec --vram
+          mv ./flutter/build/windows/x64/runner/Release ./rustdesk
+          Get-ChildItem ./rustdesk | Select-Object -First 10 Name
+
+      - name: Stage Volcengine RTC runtime libraries
+        shell: bash
+        run: |
+          SDK="$VOLCENGINE_RTC_SDK"
+          for f in "$SDK"/bin/x64/*.dll; do
+            base=$(basename "$f")
+            # Flutter's Release dir already ships ANGLE's libEGL/libGLESv2; keep those.
+            case "$base" in libEGL.dll|libGLESv2.dll) continue;; esac
+            cp "$f" ./rustdesk/
+          done
+          ls -lh ./rustdesk/*.dll
+          ./rustdesk/rustdesk.exe --version || echo "rustdesk --version exited with $?"
+
+      - name: Package portable zip
+        shell: powershell
+        run: |
+          Compress-Archive -Path ./rustdesk/* -DestinationPath ./rustdesk-${{ env.VERSION }}-x86_64-rtc.zip -Force
+          Get-Item ./rustdesk-*.zip | Select-Object Name,Length
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: rustdesk-windows-rtc-x86_64
+          path: ./rustdesk-${{ env.VERSION }}-x86_64-rtc.zip
+
+      - name: Publish Windows build to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          TAG="vrtc-windows-${{ env.VERSION }}"
+          gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1 \
+            || gh release create "$TAG" --repo "${{ github.repository }}" --title "RustDesk ${{ env.VERSION }} (Volcengine RTC) - Windows" --notes "Windows x86_64 build of RustDesk 1.5.3 with the video transport replaced by Volcengine RTC."
+          gh release upload "$TAG" --repo "${{ github.repository }}" ./rustdesk-${{ env.VERSION }}-x86_64-rtc.zip --clobber
