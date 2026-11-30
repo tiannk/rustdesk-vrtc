@@ -7,6 +7,8 @@
 // Nothing here decodes or re-encodes: the SDK is only used as a transport.
 
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -90,6 +92,27 @@ public:
 
 ExternalEncoderHandler g_encoder_handler;
 
+// The SDK requires a handler at creation; it also reports why creation or the
+// room join failed, which is otherwise invisible.
+class EngineEventHandler : public IRTCEngineEventHandler {
+public:
+    void onError(int err) override {
+        fprintf(stderr, "vrtc: sdk error %d\n", err);
+        fflush(stderr);
+    }
+    void onWarning(int warn) override {
+        fprintf(stderr, "vrtc: sdk warning %d\n", warn);
+        fflush(stderr);
+    }
+    void onLoginResult(const char* uid, int error_code, int elapsed) override {
+        fprintf(stderr, "vrtc: login uid=%s code=%d elapsed=%d\n", uid ? uid : "", error_code,
+                elapsed);
+        fflush(stderr);
+    }
+};
+
+EngineEventHandler g_engine_handler;
+
 int free_frame_data(uint8_t* data, int size, void* opaque) {
     (void)size;
     (void)opaque;
@@ -117,8 +140,13 @@ int vrtc_init(const char* app_id, const char* token, const char* room_id, const 
 
     EngineConfig engine_config;
     engine_config.app_id = app_id;
-    engine_config.parameters = "";
-    g_engine = IRTCEngine::createRTCEngine(engine_config, nullptr);
+    // The SDK defaults to fetching its access node over KCP (UDP), which times
+    // out on networks that only allow HTTP egress; the HTTP get-access path must
+    // be selected explicitly. VOLC_RTC_PARAMETERS overrides the JSON.
+    const char* params = getenv("VOLC_RTC_PARAMETERS");
+    engine_config.parameters =
+        params ? params : "{\"enable_kcp_get_access\":false}";
+    g_engine = IRTCEngine::createRTCEngine(engine_config, &g_engine_handler);
     if (!g_engine) {
         return -1;
     }

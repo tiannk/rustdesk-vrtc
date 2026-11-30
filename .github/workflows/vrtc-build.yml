@@ -246,6 +246,16 @@ jobs:
           libdir=debroot/usr/share/rustdesk/lib
           test -f "$libdir/librustdesk.so"
           cp -a vrtc-sdk/$VRTC_SDK_DIR/lib/*.so "$libdir"/
+          # glibc >= 2.41 refuses to dlopen an object that asks for an executable
+          # stack, which the SDK's .so files do; none of them run stack code.
+          sudo apt-get install -y -qq patchelf >/dev/null 2>&1 || true
+          if command -v patchelf >/dev/null; then
+            for f in "$libdir"/*.so; do patchelf --clear-execstack "$f"; done
+          fi
+          # librustdesk.so needs libEGL at load time.
+          if ! grep -q '^Depends:.*libegl1' debroot/DEBIAN/control; then
+            sed -i 's/^Depends: /Depends: libegl1, /' debroot/DEBIAN/control
+          fi
           # Keep dpkg's md5sums consistent with what we just added.
           rm -f debroot/DEBIAN/md5sums
           ( cd debroot && find . -type f ! -path "./DEBIAN/*" \
