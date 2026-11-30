@@ -13,3 +13,7 @@
 -keep class com.hihonor.android.** { *; }
 -dontwarn com.ss.bytertc.**
 -keep class com.ss.bytertc.** { *; }
+
+# VrtcBridge is only reached from Rust via JNI FindClass/GetMethodID, so no
+# Java/Kotlin reference keeps it alive; R8 strips the whole class otherwise.
+-keep class com.vrtc.** { *; }
