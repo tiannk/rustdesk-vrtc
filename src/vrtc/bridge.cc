@@ -165,7 +165,11 @@ int vrtc_init(const char* app_id, const char* token, const char* room_id, const 
     }
 
     if (g_publisher) {
-        rc = g_engine->setVideoSourceType(kVideoSourceTypeEncodedWithAutoSimulcast);
+        // Custom capture: RustDesk hands us raw I420 frames and the SDK encodes
+        // them. Its external *encoded* frame API only accepts H.264/ByteVC1, and
+        // RustDesk's software encoders emit VP9/AV1 on machines without a
+        // hardware H.264/H.265 encoder.
+        rc = g_engine->setVideoSourceType(kVideoSourceTypeExternal);
         if (rc != 0) {
             return rc;
         }
@@ -181,10 +185,9 @@ int vrtc_init(const char* app_id, const char* token, const char* room_id, const 
         if (rc != 0) {
             return rc;
         }
-        rc = g_engine->setExternalVideoEncoderEventHandler(&g_encoder_handler);
-        if (rc != 0) {
-            return rc;
-        }
+        // Not needed for a raw external source (the SDK encodes internally);
+        // kept best-effort so an SDK that rejects it still joins the room.
+        g_engine->setExternalVideoEncoderEventHandler(&g_encoder_handler);
     }
 
     g_room = g_engine->createRTCRoom(room_id);
@@ -238,6 +241,31 @@ int vrtc_push(int codec, int key, int64_t pts_us, const uint8_t* data, int size,
     int rc = g_engine->pushExternalEncodedVideoFrame(0, frame);
     frame->release();
     return rc;
+}
+
+// External raw video source: one I420 frame from RustDesk's capturer. The
+// SDK encodes it, so no RustDesk encoder is involved on this path.
+int vrtc_push_raw(int width, int height, const uint8_t* y, int y_stride, const uint8_t* u,
+                  int u_stride, const uint8_t* v, int v_stride, int64_t timestamp_us) {
+    if (!g_engine || !y || !u || !v) {
+        return -1;
+    }
+    VideoFrameData frame;
+    frame.buffer_type = kVideoBufferTypeRawMemory;
+    frame.pixel_format = kVideoPixelFormatI420;
+    frame.content_type = kVideoContentTypeNormalFrame;
+    frame.number_of_planes = 3;
+    frame.plane_data[0] = const_cast<uint8_t*>(y);
+    frame.plane_data[1] = const_cast<uint8_t*>(u);
+    frame.plane_data[2] = const_cast<uint8_t*>(v);
+    frame.plane_stride[0] = y_stride;
+    frame.plane_stride[1] = u_stride;
+    frame.plane_stride[2] = v_stride;
+    frame.width = width;
+    frame.height = height;
+    frame.rotation = kVideoRotation0;
+    frame.timestamp_us = timestamp_us;
+    return g_engine->pushExternalVideoFrame(frame);
 }
 
 void vrtc_fini(void) {

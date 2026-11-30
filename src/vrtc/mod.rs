@@ -52,6 +52,17 @@ extern "C" {
         frame_cb: Option<unsafe extern "C" fn(c_int, *const u8, c_int, c_int, c_int, c_int, c_int)>,
         display: c_int,
     ) -> c_int;
+    fn vrtc_push_raw(
+        width: c_int,
+        height: c_int,
+        y: *const u8,
+        y_stride: c_int,
+        u: *const u8,
+        u_stride: c_int,
+        v: *const u8,
+        v_stride: c_int,
+        timestamp_us: i64,
+    ) -> c_int;
     fn vrtc_push(
         codec: c_int,
         key: c_int,
@@ -402,6 +413,43 @@ fn publish_encoded(codec: i32, key: bool, pts_us: i64, data: &[u8], width: i32, 
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     let _ = (codec, key, pts_us, data, width, height);
+    Ok(())
+}
+
+/// Host side: hand one captured I420 frame to the SDK, which encodes it.
+///
+/// RustDesk's software encoders emit VP9/AV1 when the machine has no hardware
+/// H.264/H.265 encoder, and the SDK's external encoded-frame API only accepts
+/// H.264/ByteVC1, so the raw frame path is the one that works everywhere.
+pub fn publish_raw_frame(fmt: &scrap::EncodeYuvFormat, yuv: &[u8], pts_us: i64) -> ResultType<()> {
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    {
+        if fmt.pixfmt != scrap::Pixfmt::I420 || fmt.stride.len() < 3 {
+            return Ok(());
+        }
+        let chroma_h = (fmt.h + 1) / 2;
+        if yuv.len() <= fmt.v + fmt.stride[1] * chroma_h {
+            return Ok(());
+        }
+        let rc = unsafe {
+            vrtc_push_raw(
+                fmt.w as c_int,
+                fmt.h as c_int,
+                yuv.as_ptr(),
+                fmt.stride[0] as c_int,
+                yuv[fmt.u..].as_ptr(),
+                fmt.stride[1] as c_int,
+                yuv[fmt.v..].as_ptr(),
+                fmt.stride[2] as c_int,
+                pts_us,
+            )
+        };
+        if rc != 0 {
+            bail!("Volcengine RTC raw push failed: {rc}");
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    let _ = (fmt, yuv, pts_us);
     Ok(())
 }
 

@@ -875,7 +875,17 @@ fn run(vs: VideoService) -> ResultType<()> {
                         }
                     }
 
-                    let frame = frame.to(encoder.yuvfmt(), &mut yuv, &mut mid_data)?;
+                    let yuvfmt = encoder.yuvfmt();
+                    let frame = frame.to(yuvfmt.clone(), &mut yuv, &mut mid_data)?;
+                    if crate::vrtc::enabled() && crate::vrtc::is_publisher() {
+                        if let Ok(yuv_slice) = frame.yuv() {
+                            allow_err!(crate::vrtc::publish_raw_frame(
+                                &yuvfmt,
+                                yuv_slice,
+                                ms * 1000
+                            ));
+                        }
+                    }
                     static_refresh.on_frame(&frame);
                     let result = handle_one_frame(
                         display_idx,
