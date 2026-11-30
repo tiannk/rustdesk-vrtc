@@ -250,7 +250,10 @@ jobs:
           # stack, which the SDK's .so files do; none of them run stack code.
           sudo apt-get install -y -qq patchelf >/dev/null 2>&1 || true
           if command -v patchelf >/dev/null; then
-            for f in "$libdir"/*.so; do patchelf --clear-execstack "$f"; done
+            for f in "$libdir"/*.so; do
+              test -f "$f" || continue
+              patchelf --clear-execstack "$f"
+            done
           fi
           # librustdesk.so needs libEGL at load time.
           if ! grep -q '^Depends:.*libegl1' debroot/DEBIAN/control; then
