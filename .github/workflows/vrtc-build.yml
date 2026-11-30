@@ -551,12 +551,32 @@ jobs:
           # env.ANDROID_SIGN_TOOL_VERSION is set by Step "Setup sign tool version variable"
           BUILD_TOOLS_VERSION: ${{ env.ANDROID_SIGN_TOOL_VERSION }}
 
+      - name: Pick APK (signed if available, otherwise the built one)
+        id: pick-apk
+        shell: bash
+        run: |
+          SIGNED="${{ steps.sign-rustdesk.outputs.signedReleaseFile }}"
+          if [ -n "$SIGNED" ] && [ -f "$SIGNED" ]; then
+            echo "apk=$SIGNED" >> "$GITHUB_OUTPUT"
+          else
+            APK=$(find ./signed-apk -name '*.apk' -type f | head -n 1)
+            test -n "$APK"
+            echo "apk=$APK" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Upload Artifacts
-        if: env.ANDROID_SIGNING_KEY != null && env.UPLOAD_ARTIFACT == 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: rustdesk-${{ env.VERSION }}-${{ matrix.job.arch }}.apk
-          path: ${{steps.sign-rustdesk.outputs.signedReleaseFile}}
+          path: ${{ steps.pick-apk.outputs.apk }}
+
+      - name: Publish Android APK to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          APK="${{ steps.pick-apk.outputs.apk }}"
+          gh release upload vrtc-android-1.5.3 "$APK" --clobber --repo ${{ github.repository }} || gh release create vrtc-android-1.5.3 "$APK" --title "RustDesk 1.5.3 Android (Volcengine RTC)" --notes "Android client with Volcengine RTC video transport" --repo ${{ github.repository }}
 
   build-rustdesk-windows:
     name: build rustdesk windows (RTC) x86_64
