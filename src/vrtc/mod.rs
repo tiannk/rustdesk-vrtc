@@ -1,7 +1,7 @@
 ﻿//! Volcengine RTC transport for RustDesk encoded video frames.
 //!
-//! The transport is opt-in via `RUSTDESK_VRTC=1`. With the flag off, RustDesk's
-//! existing TCP video path is used unchanged.
+//! The transport is pre-configured on. Set `RUSTDESK_VRTC=0` to fall back to
+//! RustDesk's existing TCP video path.
 //!
 //! Design notes:
 //! - Only the *video transport* is replaced. Pairing, the ID server, NAT
@@ -120,12 +120,14 @@ fn state() -> &'static Mutex<State> {
 
 /// Video transport replacement is enabled only when explicitly requested.
 pub fn enabled() -> bool {
-    std::env::var("RUSTDESK_VRTC").as_deref() == Ok("1")
+    // Pre-configured: RTC video is the default transport. `RUSTDESK_VRTC=0`
+    // restores the legacy TCP video path.
+    std::env::var("RUSTDESK_VRTC").as_deref() != Ok("0")
 }
 
 fn issuer_url() -> String {
     std::env::var("RUSTDESK_VRTC_TOKEN_URL")
-        .unwrap_or_else(|_| "http://127.0.0.1:8710/rtc-token".to_owned())
+        .unwrap_or_else(|_| "http://47.87.64.220:8710/rtc-token".to_owned())
 }
 
 /// Room/UID strings must stay within the RTC SDK's character set

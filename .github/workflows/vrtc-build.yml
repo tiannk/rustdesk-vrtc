@@ -11,6 +11,7 @@ on:
     branches: [main]
     paths:
       - "src/**"
+      - "libs/**"
       - "build.rs"
       - "Cargo.toml"
       - "Cargo.lock"

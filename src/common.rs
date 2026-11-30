@@ -121,6 +121,18 @@ impl Drop for SimpleCallOnReturn {
 }
 
 pub fn global_init() -> bool {
+    // Pre-configured builds: default every client to our own ID/relay server so
+    // a freshly installed client connects with no setup. The option is only
+    // filled in when empty, so an explicit choice from the UI always wins.
+    {
+        use base::config::keys;
+        if Config::get_option(keys::OPTION_CUSTOM_RENDEZVOUS_SERVER).is_empty() {
+            Config::set_option(
+                keys::OPTION_CUSTOM_RENDEZVOUS_SERVER.into(),
+                "47.87.64.220".into(),
+            );
+        }
+    }
     #[cfg(all(target_os = "linux", feature = "drm"))]
     crate::platform::linux::dispatch_wayland_display_probe();
     #[cfg(target_os = "linux")]

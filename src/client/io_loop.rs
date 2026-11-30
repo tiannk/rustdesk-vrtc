@@ -162,14 +162,14 @@ impl<T: InvokeUiSession> Remote<T> {
     }
 
     pub async fn io_loop(&mut self, key: &str, token: &str, round: u32) {
-        // Volcengine RTC video transport (viewer side). With RUSTDESK_VRTC=1 the
+        // Volcengine RTC video transport (viewer side). RTC video is on by default,
         // host stops sending video over this TCP stream and publishes the frames
         // RustDesk already encoded to the RTC room instead. Here we subscribe and
         // re-inject those frames as ordinary VideoFrame messages below, so the
         // normal receive path (including the first-frame handling) runs unchanged.
         // The keep-alive sender parks this branch when RTC is off.
         let (vrtc_tx, mut rx_vrtc) = mpsc::unbounded_channel::<crate::vrtc::RtcFrame>();
-        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "android"))]
         if crate::vrtc::enabled() {
             let peer_id = self.handler.get_id();
             if let Err(err) = crate::vrtc::init_subscriber(&peer_id, vrtc_tx.clone()) {
