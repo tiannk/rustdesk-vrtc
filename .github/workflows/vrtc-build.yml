@@ -16,6 +16,9 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/vrtc-build.yml"
+      - "flutter/android/app/proguard-rules"
+      - "flutter/android/app/src/vrtc/**"
+      - "flutter/android/app/build.gradle"
 
 permissions:
   contents: write
