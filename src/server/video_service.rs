@@ -879,10 +879,13 @@ fn run(vs: VideoService) -> ResultType<()> {
                     let frame = frame.to(yuvfmt.clone(), &mut yuv, &mut mid_data)?;
                     if crate::vrtc::enabled() && crate::vrtc::is_publisher() {
                         if let Ok(yuv_slice) = frame.yuv() {
+                            // The SDK wants the timestamp gap between frames to
+                            // match the real push interval, so use microseconds
+                            // instead of the rounded millisecond `ms`.
+                            let pts_us = time.as_secs() as i64 * 1_000_000
+                                + time.subsec_micros() as i64;
                             allow_err!(crate::vrtc::publish_raw_frame(
-                                &yuvfmt,
-                                yuv_slice,
-                                ms * 1000
+                                &yuvfmt, yuv_slice, pts_us
                             ));
                         }
                     }
